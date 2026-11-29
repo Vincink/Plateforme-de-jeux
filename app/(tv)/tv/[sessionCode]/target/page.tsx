@@ -975,8 +975,9 @@ export default function TargetBlitzGamePage() {
   }, [blitzState.isSuddenDeath, suddenDeathPlayerIds]);
 
   const roundStartMsRef = useRef<number | null>(null);
-  const mountTimeMsRef = useRef<number>(Date.now());
-  const prevRoundTriggerActiveRef = useRef<boolean | null>(null);
+  const initialSnapshotSeenRef = useRef<boolean>(false);
+  const prevTriggerActiveRef = useRef<boolean>(false);
+  const prevStartedAtRef = useRef<string>("");
   const finalizedRoundNumberRef = useRef<number | null>(null);
   const ignoreNextScoreFetchRef = useRef<boolean>(false);
 
@@ -1137,6 +1138,9 @@ export default function TargetBlitzGamePage() {
 
     const triggerActive =
       blitzState.roundTriggered === true || blitzState.questionStarted === true;
+    const startedAtStr = blitzState.questionStartedAt
+      ? String(blitzState.questionStartedAt)
+      : "";
 
     const stateWins = blitzState.roundWins;
     if (stateWins && typeof stateWins === "object") {
@@ -1156,23 +1160,25 @@ export default function TargetBlitzGamePage() {
       suddenDeathIdsRef.current = ids;
     }
 
-    if (prevRoundTriggerActiveRef.current === null) {
-      prevRoundTriggerActiveRef.current = triggerActive;
-      setIsRoundRunning(false);
-      setRoundEnded(false);
-      setIsWinnerBannerVisible(false);
-      setIsMatchPodiumVisible(false);
-      setCountdownValue(null);
-      setRemainingSeconds(ROUND_DURATION_SECONDS);
-      targetsRef.current = [];
+    if (!initialSnapshotSeenRef.current) {
+      initialSnapshotSeenRef.current = true;
+      prevTriggerActiveRef.current = triggerActive;
+      prevStartedAtRef.current = startedAtStr;
       return;
     }
 
-    const wasActive = prevRoundTriggerActiveRef.current;
-    prevRoundTriggerActiveRef.current = triggerActive;
+    const risingEdge = triggerActive && !prevTriggerActiveRef.current;
+    const newStartedAt =
+      triggerActive &&
+      Boolean(startedAtStr) &&
+      startedAtStr !== prevStartedAtRef.current;
 
-    const elapsedSinceMountMs = Date.now() - mountTimeMsRef.current;
-    if (triggerActive && !wasActive && elapsedSinceMountMs > 1200) {
+    prevTriggerActiveRef.current = triggerActive;
+    if (startedAtStr) {
+      prevStartedAtRef.current = startedAtStr;
+    }
+
+    if ((risingEdge || newStartedAt) && !isRoundRunningRef.current) {
       const nextRound = roundEndedRef.current
         ? roundNumberRef.current + 1
         : roundNumberRef.current;
@@ -1182,6 +1188,7 @@ export default function TargetBlitzGamePage() {
     session?.id,
     blitzState.roundTriggered,
     blitzState.questionStarted,
+    blitzState.questionStartedAt,
     blitzState.roundWins,
     blitzState.suddenDeathPlayerIds,
     startCountdownAndRound,
