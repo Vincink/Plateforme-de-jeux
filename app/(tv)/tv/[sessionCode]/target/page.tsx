@@ -153,6 +153,7 @@ const ROUND_WINNER_DELAY_MS = 2000;
 const DEFAULT_TOTAL_ROUNDS = 5;
 const MAX_SPAWNED_TARGETS = 11;
 const RAPID_FIRE_DURATION_MS = 7000;
+const RAPID_AUTO_FIRE_INTERVAL_MS = 110;
 const RUSH_THRESHOLD_SECONDS = 10;
 const TARGET_COLORS = ["#22d3ee", "#4ade80", "#fb923c", "#f472b6", "#a78bfa"];
 
@@ -896,6 +897,7 @@ export default function TargetBlitzGamePage() {
   const spawnAccumulatorRef = useRef<number>(0);
   const cursorsRef = useRef<Record<string, BlitzCursorPayload>>({});
   const rapidFireUntilRef = useRef<Record<string, number>>({});
+  const rapidAutoFireTimerRef = useRef<Record<string, number>>({});
   const comboStreakRef = useRef<Record<string, number>>({});
   const shotTrailsRef = useRef<ShotTrail[]>([]);
   const shockwavesRef = useRef<ShockwaveRing[]>([]);
@@ -1094,6 +1096,7 @@ export default function TargetBlitzGamePage() {
       shockwavesRef.current = [];
       botRuntimeRef.current = {};
       rapidFireUntilRef.current = {};
+      rapidAutoFireTimerRef.current = {};
       comboStreakRef.current = {};
       setRapidFireUntilByPlayer({});
       setComboByPlayer({});
@@ -1275,7 +1278,7 @@ export default function TargetBlitzGamePage() {
   );
 
   const handleShootPayload = useCallback(
-    (shot: BlitzShootPayload) => {
+    (shot: BlitzShootPayload, isAutoRapidShot = false) => {
       if (!isActivePlayRef.current) return;
 
       if (
@@ -1301,7 +1304,7 @@ export default function TargetBlitzGamePage() {
         startY: 94,
         endX: shot.x,
         endY: shot.y,
-        color: resolvedColor,
+        color: isAutoRapidShot ? "#fde047" : resolvedColor,
         alpha: 0.95,
         life: 0,
         maxLife: 0.22,
@@ -1317,7 +1320,7 @@ export default function TargetBlitzGamePage() {
       });
 
       if (hitIndex === -1) {
-        if ((comboStreakRef.current[shot.playerId] ?? 0) > 0) {
+        if (!isAutoRapidShot && (comboStreakRef.current[shot.playerId] ?? 0) > 0) {
           comboStreakRef.current[shot.playerId] = 0;
           setComboByPlayer((prev) =>
             prev[shot.playerId] ? { ...prev, [shot.playerId]: 0 } : prev
@@ -1333,7 +1336,6 @@ export default function TargetBlitzGamePage() {
         const nextTargets = [...targetsRef.current];
         nextTargets.splice(hitIndex, 1);
 
-        // Onde de choc qui repousse les cibles voisines
         for (const other of nextTargets) {
           const dx = other.x - hitTarget.x;
           const dy = other.y - hitTarget.y;
@@ -1475,6 +1477,7 @@ export default function TargetBlitzGamePage() {
         playBonusHitSound();
         const expiresAt = Date.now() + RAPID_FIRE_DURATION_MS;
         rapidFireUntilRef.current[shot.playerId] = expiresAt;
+        rapidAutoFireTimerRef.current[shot.playerId] = 0;
         setRapidFireUntilByPlayer((prev) => ({
           ...prev,
           [shot.playerId]: expiresAt,
@@ -1752,7 +1755,6 @@ export default function TargetBlitzGamePage() {
         ctx.stroke();
       }
 
-      // 10 segments lumineux superposés pour garantir l'allumage visible à chaque impact
       for (let s = 0; s < maxHp; s++) {
         const startAngle = -Math.PI / 2 + (s * Math.PI * 2) / maxHp + 0.05;
         const endAngle =
@@ -1864,7 +1866,6 @@ export default function TargetBlitzGamePage() {
       comboMult: number,
       timeSec: number
     ) => {
-      // Agrandi de 10 % (24 * 1.1 = 26.4)
       const r = 26.4;
       const tintedImg = getTintedCrosshair(color);
 
@@ -2087,6 +2088,51 @@ export default function TargetBlitzGamePage() {
       }
 
       if (canMove) {
+        // Tir automatique en rafale pendant 7 secondes pour tout joueur ayant le bonus actif
+        for (const [playerId, expiresAt] of Object.entries(
+          rapidFireUntilRef.current
+        )) {
+          if (expiresAt <= nowEpoch) {
+            delete rapidFireUntilRef.current[playerId];
+            delete rapidAutoFireTimerRef.current[playerId];
+            continue;
+          }
+
+          if (
+            suddenDeathIdsRef.current.length > 0 &&
+            !suddenDeathIdsRef.current.includes(playerId)
+          ) {
+            continue;
+          }
+
+          const cursor = cursorsRef.current[playerId];
+          const playerObj = playersRef.current.find((p) => p.id === playerId);
+          if (!cursor || !playerObj) continue;
+
+          const acc = (rapidAutoFireTimerRef.current[playerId] ?? 0) + dt * 1000;
+          if (acc >= RAPID_AUTO_FIRE_INTERVAL_MS) {
+            rapidAutoFireTimerRef.current[playerId] =
+              acc % RAPID_AUTO_FIRE_INTERVAL_MS;
+            const colorStyle = getUniquePlayerColor(
+              playerId,
+              playersRef.current
+            );
+            handleShootPayloadRef.current(
+              {
+                playerId,
+                playerName: cursor.playerName || playerObj.nickname,
+                color: cursor.color || colorStyle.bgHex,
+                x: Math.max(2, Math.min(98, cursor.x + (Math.random() - 0.5) * 2.2)),
+                y: Math.max(4, Math.min(95, cursor.y + (Math.random() - 0.5) * 2.2)),
+                timestamp: nowEpoch,
+              },
+              true
+            );
+          } else {
+            rapidAutoFireTimerRef.current[playerId] = acc;
+          }
+        }
+
         const bots = playersRef.current.filter(isBotPlayer);
         const validTargets = targetsRef.current.filter(
           (t) => t.kind !== "bomb" && t.y >= 6 && t.y <= 92
@@ -2185,7 +2231,6 @@ export default function TargetBlitzGamePage() {
         }
       }
 
-      // Ondes de choc des bombes
       const aliveWaves: ShockwaveRing[] = [];
       for (const wave of shockwavesRef.current) {
         wave.life += dt;
@@ -2217,7 +2262,6 @@ export default function TargetBlitzGamePage() {
       }
       shockwavesRef.current = aliveWaves;
 
-      // Traînées de tir
       const aliveTrails: ShotTrail[] = [];
       for (const tr of shotTrailsRef.current) {
         tr.life += dt;
@@ -2376,6 +2420,7 @@ export default function TargetBlitzGamePage() {
     shotTrailsRef.current = [];
     shockwavesRef.current = [];
     rapidFireUntilRef.current = {};
+    rapidAutoFireTimerRef.current = {};
     comboStreakRef.current = {};
     setRapidFireUntilByPlayer({});
     setComboByPlayer({});
