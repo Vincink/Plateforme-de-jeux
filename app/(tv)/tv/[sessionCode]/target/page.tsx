@@ -975,7 +975,8 @@ export default function TargetBlitzGamePage() {
   }, [blitzState.isSuddenDeath, suddenDeathPlayerIds]);
 
   const roundStartMsRef = useRef<number | null>(null);
-  const seenTriggerTokenRef = useRef<string | null>(null);
+  const mountTimeMsRef = useRef<number>(Date.now());
+  const prevRoundTriggerActiveRef = useRef<boolean | null>(null);
   const finalizedRoundNumberRef = useRef<number | null>(null);
   const ignoreNextScoreFetchRef = useRef<boolean>(false);
 
@@ -1134,11 +1135,8 @@ export default function TargetBlitzGamePage() {
   useEffect(() => {
     if (!session?.id) return;
 
-    const explicitTrigger =
+    const triggerActive =
       blitzState.roundTriggered === true || blitzState.questionStarted === true;
-    const startedAtStr = blitzState.questionStartedAt
-      ? String(blitzState.questionStartedAt)
-      : "";
 
     const stateWins = blitzState.roundWins;
     if (stateWins && typeof stateWins === "object") {
@@ -1158,31 +1156,23 @@ export default function TargetBlitzGamePage() {
       suddenDeathIdsRef.current = ids;
     }
 
-    const triggerToken =
-      explicitTrigger || startedAtStr
-        ? `${startedAtStr}|${blitzState.roundTriggered ? "1" : "0"}|${
-            blitzState.questionStarted ? "1" : "0"
-          }`
-        : "";
-
-    if (seenTriggerTokenRef.current === null) {
-      seenTriggerTokenRef.current = triggerToken;
-      if (explicitTrigger) {
-        void startCountdownAndRound(roundNumberRef.current);
-      } else {
-        setIsRoundRunning(false);
-        setRoundEnded(false);
-        setIsWinnerBannerVisible(false);
-        setIsMatchPodiumVisible(false);
-        setCountdownValue(null);
-        setRemainingSeconds(ROUND_DURATION_SECONDS);
-        targetsRef.current = [];
-      }
+    if (prevRoundTriggerActiveRef.current === null) {
+      prevRoundTriggerActiveRef.current = triggerActive;
+      setIsRoundRunning(false);
+      setRoundEnded(false);
+      setIsWinnerBannerVisible(false);
+      setIsMatchPodiumVisible(false);
+      setCountdownValue(null);
+      setRemainingSeconds(ROUND_DURATION_SECONDS);
+      targetsRef.current = [];
       return;
     }
 
-    if (triggerToken && triggerToken !== seenTriggerTokenRef.current) {
-      seenTriggerTokenRef.current = triggerToken;
+    const wasActive = prevRoundTriggerActiveRef.current;
+    prevRoundTriggerActiveRef.current = triggerActive;
+
+    const elapsedSinceMountMs = Date.now() - mountTimeMsRef.current;
+    if (triggerActive && !wasActive && elapsedSinceMountMs > 1200) {
       const nextRound = roundEndedRef.current
         ? roundNumberRef.current + 1
         : roundNumberRef.current;
@@ -1192,7 +1182,6 @@ export default function TargetBlitzGamePage() {
     session?.id,
     blitzState.roundTriggered,
     blitzState.questionStarted,
-    blitzState.questionStartedAt,
     blitzState.roundWins,
     blitzState.suddenDeathPlayerIds,
     startCountdownAndRound,
@@ -2088,7 +2077,6 @@ export default function TargetBlitzGamePage() {
       }
 
       if (canMove) {
-        // Tir automatique en rafale pendant 7 secondes pour tout joueur ayant le bonus actif
         for (const [playerId, expiresAt] of Object.entries(
           rapidFireUntilRef.current
         )) {
