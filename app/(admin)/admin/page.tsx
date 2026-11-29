@@ -1596,6 +1596,36 @@ export default function AdminConsolePage() {
     });
   };
 
+  const handleLaunchBlitzRoundRef = useRef(handleLaunchBlitzRound);
+  handleLaunchBlitzRoundRef.current = handleLaunchBlitzRound;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowRight" || e.repeat) return;
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (!isTargetBlitz || onlyLaunchActiveOnBlitz || isSavingSession) {
+        return;
+      }
+
+      e.preventDefault();
+      void handleLaunchBlitzRoundRef.current();
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isTargetBlitz, onlyLaunchActiveOnBlitz, isSavingSession]);
+
   const handleRestartNewSeries = async () => {
     const nextSeries = seriesNumber + 1;
     const nextSeed = generateSeriesSeed();
@@ -2268,13 +2298,14 @@ export default function AdminConsolePage() {
                       type="button"
                       disabled={onlyLaunchActiveOnBlitz}
                       onClick={() => void handleLaunchBlitzRound()}
+                      title="Raccourci : Flèche droite (→)"
                       className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-fuchsia-500/25 hover:bg-fuchsia-500/35 disabled:opacity-40 disabled:cursor-not-allowed text-fuchsia-200 border border-fuchsia-400/40 font-semibold transition"
                     >
                       <SkipForward className="w-4 h-4" />
                       <span className="truncate">
                         {blitzRoundNumber < 1
-                          ? "Lancer la manche 1"
-                          : `Lancer la manche ${blitzRoundNumber + 1}`}
+                          ? "Lancer la manche 1 (→)"
+                          : `Lancer la manche ${blitzRoundNumber + 1} (→)`}
                       </span>
                     </button>
                   ) : (
