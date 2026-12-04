@@ -334,6 +334,18 @@ function isTargetBlitzGame(game?: CatalogGame | null): boolean {
   );
 }
 
+function isMarbleRushGame(game?: CatalogGame | null): boolean {
+  if (!game) return false;
+  const slug = (game.slug ?? "").toLowerCase();
+  const title = (game.title ?? "").toLowerCase();
+  return (
+    slug.includes("marble-rush") ||
+    slug.includes("marble_rush") ||
+    slug.includes("marblerush") ||
+    title.includes("marble rush")
+  );
+}
+
 function ensureCatalogGames(list: CatalogGame[]): CatalogGame[] {
   let nextList = list.filter((g) => !isRemovedCatalogGame(g));
 
@@ -371,6 +383,27 @@ function ensureCatalogGames(list: CatalogGame[]): CatalogGame[] {
           title: "Target Blitz",
           tagline: "Tir arcade multijoueur avec viseurs, bonus et bombes",
           min_players: 1,
+          max_players: 12,
+          is_active: true,
+        } as CatalogGame),
+    ];
+  }
+
+  const hasMarbleRush = nextList.some((g) => isMarbleRushGame(g));
+  if (!hasMarbleRush) {
+    const marbleFromInitial = INITIAL_GAMES.find(
+      (g) => !isRemovedCatalogGame(g) && isMarbleRushGame(g)
+    );
+    nextList = [
+      ...nextList,
+      marbleFromInitial ??
+        ({
+          id: "marble-rush",
+          slug: "marble-rush",
+          title: "Marble Rush",
+          tagline:
+            "Course au gyroscope : dernier éliminé par manche jusqu'à la finale à 2",
+          min_players: 2,
           max_players: 12,
           is_active: true,
         } as CatalogGame),
@@ -736,11 +769,14 @@ export default function AdminConsolePage() {
   selectedGameRef.current = selectedGame ?? null;
 
   const isTargetBlitz = isTargetBlitzGame(selectedGame);
-  const isGameLaunched = isTargetBlitz
+  const isMarbleRush = isMarbleRushGame(selectedGame);
+  const isRoundBasedActionGame = isTargetBlitz || isMarbleRush;
+  const isGameLaunched = isRoundBasedActionGame
     ? blitzLaunched && (status === "playing" || status === "paused")
     : status === "playing" || status === "paused";
-  const onlyLaunchActiveOnBlitz = isTargetBlitz && !blitzLaunched;
-  const isJusteChiffre = !isTargetBlitz && isJusteChiffreGame(selectedGame);
+  const onlyLaunchActiveOnBlitz = isRoundBasedActionGame && !blitzLaunched;
+  const isJusteChiffre =
+    !isRoundBasedActionGame && isJusteChiffreGame(selectedGame);
   const activeDurationSeconds = isTargetBlitz
     ? TARGET_BLITZ_DURATION_SECONDS
     : isJusteChiffre
@@ -752,7 +788,9 @@ export default function AdminConsolePage() {
     : QUESTIONS.length;
   const totalQuestions = Math.min(QUESTIONS_PER_GAME, sourcePoolLength);
   const isEndOfSeries =
-    !isTargetBlitz && totalQuestions > 0 && questionIndex >= totalQuestions - 1;
+    !isRoundBasedActionGame &&
+    totalQuestions > 0 &&
+    questionIndex >= totalQuestions - 1;
 
   const currentJusteChiffreQuestion: JusteChiffreQuestion | null =
     isJusteChiffre && questionIndex >= 0
@@ -765,7 +803,7 @@ export default function AdminConsolePage() {
       : null;
 
   const currentQuestionObj =
-    !isTargetBlitz && !isJusteChiffre && questionIndex >= 0
+    !isRoundBasedActionGame && !isJusteChiffre && questionIndex >= 0
       ? remoteCurrentQuestion ??
         seriesQuestions.at(
           Math.min(questionIndex, Math.max(0, seriesQuestions.length - 1))
@@ -774,7 +812,7 @@ export default function AdminConsolePage() {
       : null;
 
   const currentCorrectLetter =
-    isTargetBlitz || isJusteChiffre
+    isRoundBasedActionGame || isJusteChiffre
       ? null
       : resolveQuestionCorrectLetter(currentQuestionObj);
   const currentCorrectBadgeStyle = currentCorrectLetter
@@ -793,7 +831,7 @@ export default function AdminConsolePage() {
     if (matchedBySlug?.id) {
       return matchedBySlug.id;
     }
-    if (isTargetBlitzGame(candidateGame)) {
+    if (isTargetBlitzGame(candidateGame) || isMarbleRushGame(candidateGame)) {
       return null;
     }
     const firstDbUuidGame = games.find((g) => isUuid(g.id));
@@ -1110,10 +1148,12 @@ export default function AdminConsolePage() {
 
     const activeTargetGame = params.game ?? selectedGameRef.current ?? selectedGame;
     const blitzGameMode = isTargetBlitzGame(activeTargetGame);
-    const numericGameMode = !blitzGameMode && isJusteChiffreGame(activeTargetGame);
+    const marbleGameMode = isMarbleRushGame(activeTargetGame);
+    const roundBasedMode = blitzGameMode || marbleGameMode;
+    const numericGameMode = !roundBasedMode && isJusteChiffreGame(activeTargetGame);
     const validGameUuid = resolveValidGameUuid(activeTargetGame);
 
-    const effectiveQuestionIndex = blitzGameMode
+    const effectiveQuestionIndex = roundBasedMode
       ? -1
       : params.nextQuestionIndex !== undefined
       ? params.nextQuestionIndex
@@ -1157,7 +1197,7 @@ export default function AdminConsolePage() {
         ? params.nextJusteChiffreQuestions
         : justeChiffreQuestions;
 
-    const hasQuestionStarted = !blitzGameMode && effectiveQuestionIndex >= 0;
+    const hasQuestionStarted = !roundBasedMode && effectiveQuestionIndex >= 0;
     const isPaused = params.nextStatus === "paused";
     const shouldResetAnswers = params.resetAnswers !== false;
     const botsForState = extractBotsForState(players, scores);
@@ -1190,7 +1230,36 @@ export default function AdminConsolePage() {
         updated_at: new Date().toISOString(),
       };
 
-      if (blitzGameMode) {
+      if (marbleGameMode) {
+        if (validGameUuid) {
+          basePayload.game_id = validGameUuid;
+        }
+        const roundActive =
+          effectiveBlitzLaunched &&
+          params.nextStatus === "playing" &&
+          effectiveBlitzRound > 0;
+        basePayload.game_state = {
+          mode: "marble-rush",
+          gameType: "marble-rush",
+          gameSlug: "marble-rush",
+          eliminationPerRound: 1,
+          finalistsCount: 2,
+          roundStarted: roundActive,
+          roundNumber: effectiveBlitzRound,
+          questionStarted: false,
+          roundTriggered: roundActive,
+          questionIndex: -1,
+          currentQuestionIndex: -1,
+          questionStartedAt: roundActive
+            ? effectiveStartedAt ?? new Date().toISOString()
+            : null,
+          isPaused,
+          pausedRemainingSeconds: isPaused ? effectivePausedRemaining : null,
+          seriesNumber: effectiveSeries,
+          seriesSeed: effectiveSeed,
+          bots: botsForState,
+        };
+      } else if (blitzGameMode) {
         if (validGameUuid) {
           basePayload.game_id = validGameUuid;
         }
@@ -1473,7 +1542,8 @@ export default function AdminConsolePage() {
   const handleStatusChange = async (nextStatus: SessionStatus) => {
     const nowMs = Date.now();
     const currentGame = selectedGameRef.current ?? selectedGame;
-    const blitzMode = isTargetBlitzGame(currentGame);
+    const roundBasedMode =
+      isTargetBlitzGame(currentGame) || isMarbleRushGame(currentGame);
     const shouldResetQuestions =
       nextStatus === "lobby" || nextStatus === "finished";
 
@@ -1521,7 +1591,7 @@ export default function AdminConsolePage() {
         game: currentGame,
         nextStatus: "paused",
         qrVisible: showQrOnTv,
-        nextBlitzLaunched: blitzMode ? true : blitzLaunched,
+        nextBlitzLaunched: roundBasedMode ? true : blitzLaunched,
         nextPausedRemaining: remaining,
         resetAnswers: false,
       });
@@ -1542,12 +1612,12 @@ export default function AdminConsolePage() {
         ).toISOString();
       }
 
-      const nextBlitzRound = blitzMode
+      const nextBlitzRound = roundBasedMode
         ? Math.max(1, blitzRoundNumber)
         : blitzRoundNumber;
 
       setStatus("playing");
-      if (blitzMode) {
+      if (roundBasedMode) {
         setBlitzLaunched(true);
         setBlitzRoundNumber(nextBlitzRound);
       }
@@ -1560,9 +1630,9 @@ export default function AdminConsolePage() {
         game: currentGame,
         nextStatus: "playing",
         qrVisible: showQrOnTv,
-        nextQuestionIndex: blitzMode ? -1 : questionIndex,
+        nextQuestionIndex: roundBasedMode ? -1 : questionIndex,
         nextBlitzRoundNumber: nextBlitzRound,
-        nextBlitzLaunched: blitzMode ? true : blitzLaunched,
+        nextBlitzLaunched: roundBasedMode ? true : blitzLaunched,
         nextQuestionStartedAt: resumedStartedAt,
         nextPausedRemaining: null,
         resetAnswers: false,
@@ -1614,7 +1684,11 @@ export default function AdminConsolePage() {
         return;
       }
 
-      if (!isTargetBlitz || onlyLaunchActiveOnBlitz || isSavingSession) {
+      if (
+        !isRoundBasedActionGame ||
+        onlyLaunchActiveOnBlitz ||
+        isSavingSession
+      ) {
         return;
       }
 
@@ -1624,7 +1698,7 @@ export default function AdminConsolePage() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isTargetBlitz, onlyLaunchActiveOnBlitz, isSavingSession]);
+  }, [isRoundBasedActionGame, onlyLaunchActiveOnBlitz, isSavingSession]);
 
   const handleRestartNewSeries = async () => {
     const nextSeries = seriesNumber + 1;
@@ -2179,9 +2253,9 @@ export default function AdminConsolePage() {
                   <span className="text-white font-medium">
                     {selectedGame?.title ?? "Aucun"}
                   </span>
-                  {isTargetBlitz && blitzLaunched && blitzRoundNumber > 0
+                  {isRoundBasedActionGame && blitzLaunched && blitzRoundNumber > 0
                     ? ` • Manche ${blitzRoundNumber}`
-                    : !isTargetBlitz && questionIndex >= 0
+                    : !isRoundBasedActionGame && questionIndex >= 0
                     ? ` • Question ${questionIndex + 1} / ${totalQuestions}`
                     : ""}
                 </p>
@@ -2281,7 +2355,7 @@ export default function AdminConsolePage() {
                     <button
                       type="button"
                       disabled={
-                        isTargetBlitz
+                        isRoundBasedActionGame
                           ? blitzLaunched && status === "playing"
                           : status === "playing"
                       }
@@ -2293,7 +2367,7 @@ export default function AdminConsolePage() {
                     </button>
                   )}
 
-                  {isTargetBlitz ? (
+                  {isRoundBasedActionGame ? (
                     <button
                       type="button"
                       disabled={onlyLaunchActiveOnBlitz}
