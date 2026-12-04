@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useParams } from "next/navigation";
 import {
   CheckCircle2,
+  Compass,
   Crosshair,
   Delete,
   Flame,
@@ -66,6 +67,7 @@ interface QuizGameState {
   maxValue?: number;
   questionStarted?: boolean;
   roundTriggered?: boolean;
+  roundNumber?: number;
   questionIndex?: number | null;
   currentQuestionIndex?: number | null;
   questionStartedAt?: string | number | null;
@@ -99,6 +101,10 @@ interface QuestionSnapshot {
   options: string[];
   chosenLetter: string | null;
 }
+
+type DeviceOrientationWithPermission = typeof DeviceOrientationEvent & {
+  requestPermission?: () => Promise<"granted" | "denied">;
+};
 
 const CHOICE_STYLES = [
   {
@@ -170,6 +176,25 @@ function isTargetBlitzGameState(
     slug.includes("target_blitz") ||
     slug.includes("targetblitz") ||
     title.includes("target blitz")
+  );
+}
+
+function isMarbleRushGameState(
+  state: QuizGameState | null | undefined,
+  gameTitle?: string | null,
+  gameSlug?: string | null
+): boolean {
+  const mode = String(state?.mode ?? "").toLowerCase();
+  const title = String(gameTitle ?? "").toLowerCase();
+  const slug = String(gameSlug ?? "").toLowerCase();
+  return (
+    mode.includes("marble-rush") ||
+    mode.includes("marble_rush") ||
+    mode.includes("marblerush") ||
+    slug.includes("marble-rush") ||
+    slug.includes("marble_rush") ||
+    slug.includes("marblerush") ||
+    title.includes("marble rush")
   );
 }
 
@@ -354,6 +379,29 @@ export default function PlayerControllerPage() {
   );
   const lastBroadcastRef = useRef<number>(0);
   const blitzChannelRef = useRef<ReturnType<
+    NonNullable<typeof supabase>["channel"]
+  > | null>(null);
+
+  // Gyroscope & joystick state for Marble Rush
+  const [gyroEnabled, setGyroEnabled] = useState<boolean>(false);
+  const [gyroStatus, setGyroStatus] = useState<string>(
+    "Appuie pour activer le gyroscope"
+  );
+  const [tiltVec, setTiltVec] = useState<{ ax: number; ay: number }>({
+    ax: 0,
+    ay: 0,
+  });
+  const latestRawOrientationRef = useRef<{ beta: number; gamma: number }>({
+    beta: 0,
+    gamma: 0,
+  });
+  const neutralOrientationRef = useRef<{ beta: number; gamma: number }>({
+    beta: 0,
+    gamma: 0,
+  });
+  const tiltVecRef = useRef<{ ax: number; ay: number }>({ ax: 0, ay: 0 });
+  const joystickPadRef = useRef<HTMLDivElement | null>(null);
+  const marbleChannelRef = useRef<ReturnType<
     NonNullable<typeof supabase>["channel"]
   > | null>(null);
 
@@ -570,6 +618,12 @@ export default function PlayerControllerPage() {
   const seriesSeed =
     typeof quizState.seriesSeed === "string" ? quizState.seriesSeed : "";
 
+  const detectedMarbleRush = isMarbleRushGameState(
+    quizState,
+    gameMeta?.title,
+    gameMeta?.slug
+  );
+
   const detectedBlitz = isTargetBlitzGameState(
     quizState,
     gameMeta?.title,
@@ -593,7 +647,16 @@ export default function PlayerControllerPage() {
     }
   }, [detectedBlitz, activeGameId, statusLower]);
 
+  const isMarbleRushMode = useMemo(() => {
+    const isSessionActive =
+      statusLower !== "finished" &&
+      statusLower !== "ended" &&
+      statusLower !== "completed";
+    return Boolean(detectedMarbleRush && isSessionActive);
+  }, [detectedMarbleRush, statusLower]);
+
   const isTargetBlitzMode = useMemo(() => {
+    if (isMarbleRushMode) return false;
     if (detectedBlitz) return true;
     const isSessionActive =
       statusLower !== "lobby" &&
@@ -603,13 +666,14 @@ export default function PlayerControllerPage() {
     if (!isSessionActive || !lockedBlitzGameIdRef.current) return false;
     if (lockedBlitzGameIdRef.current === "__blitz_active__") return true;
     return activeGameId === lockedBlitzGameIdRef.current;
-  }, [detectedBlitz, statusLower, activeGameId]);
+  }, [isMarbleRushMode, detectedBlitz, statusLower, activeGameId]);
 
   const isJusteChiffreMode = useMemo(
     () =>
+      !isMarbleRushMode &&
       !isTargetBlitzMode &&
       isJusteChiffreGameState(quizState, gameMeta?.title, gameMeta?.slug),
-    [isTargetBlitzMode, quizState, gameMeta?.title, gameMeta?.slug]
+    [isMarbleRushMode, isTargetBlitzMode, quizState, gameMeta?.title, gameMeta?.slug]
   );
 
   const minEstimate = useMemo(() => {
@@ -832,6 +896,7 @@ export default function PlayerControllerPage() {
 
   useEffect(() => {
     if (
+      isMarbleRushMode ||
       isTargetBlitzMode ||
       isJusteChiffreMode ||
       !currentQuestionKey ||
@@ -853,6 +918,7 @@ export default function PlayerControllerPage() {
       chosenLetter: chosen,
     };
   }, [
+    isMarbleRushMode,
     isTargetBlitzMode,
     isJusteChiffreMode,
     currentQuestionKey,
@@ -865,6 +931,7 @@ export default function PlayerControllerPage() {
   useEffect(() => {
     const previousKey = prevQuestionKeyRef.current;
     if (
+      !isMarbleRushMode &&
       !isTargetBlitzMode &&
       !isJusteChiffreMode &&
       previousKey &&
@@ -887,6 +954,7 @@ export default function PlayerControllerPage() {
     setStatusMessage("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    isMarbleRushMode,
     isTargetBlitzMode,
     isJusteChiffreMode,
     activeGameId,
@@ -920,6 +988,7 @@ export default function PlayerControllerPage() {
 
   useEffect(() => {
     if (
+      isMarbleRushMode ||
       isTargetBlitzMode ||
       currentQuestionKey === null ||
       roundStatus !== "playing" ||
@@ -941,6 +1010,7 @@ export default function PlayerControllerPage() {
     const intervalId = window.setInterval(tick, 200);
     return () => window.clearInterval(intervalId);
   }, [
+    isMarbleRushMode,
     isTargetBlitzMode,
     currentQuestionKey,
     roundStatus,
@@ -953,6 +1023,7 @@ export default function PlayerControllerPage() {
     currentQuestionKey !== null &&
     submittedQuestionKey === currentQuestionKey;
   const isTimerExpired =
+    !isMarbleRushMode &&
     !isTargetBlitzMode &&
     currentQuestionKey !== null &&
     roundStatus === "playing" &&
@@ -962,6 +1033,7 @@ export default function PlayerControllerPage() {
 
   useEffect(() => {
     if (
+      isMarbleRushMode ||
       isTargetBlitzMode ||
       isJusteChiffreMode ||
       !isTimerExpired ||
@@ -973,6 +1045,7 @@ export default function PlayerControllerPage() {
     settleSnapshot(snap, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    isMarbleRushMode,
     isTargetBlitzMode,
     isJusteChiffreMode,
     isTimerExpired,
@@ -1179,6 +1252,140 @@ export default function PlayerControllerPage() {
       ),
     [currentPlayerRecord?.id, identity?.playerId, players]
   );
+
+  // Marble Rush Broadcast channel + gyroscope listener + auto-calibration on new round
+  useEffect(() => {
+    if (!supabase || !sessionCode || !identity?.playerId || !isMarbleRushMode) {
+      return;
+    }
+
+    const channel = supabase.channel(`marble-rush-${sessionCode}`, {
+      config: {
+        broadcast: { self: false },
+      },
+    });
+    channel.subscribe();
+    marbleChannelRef.current = channel;
+
+    return () => {
+      void supabase.removeChannel(channel);
+      marbleChannelRef.current = null;
+    };
+  }, [supabase, sessionCode, identity?.playerId, isMarbleRushMode]);
+
+  const sendMarbleInput = useCallback(
+    (ax: number, ay: number, force = false) => {
+      if (!identity?.playerId || !marbleChannelRef.current) return;
+      const clampedX = Math.max(-1, Math.min(1, ax));
+      const clampedY = Math.max(-1, Math.min(1, ay));
+      tiltVecRef.current = { ax: clampedX, ay: clampedY };
+      setTiltVec({ ax: clampedX, ay: clampedY });
+
+      const now = Date.now();
+      if (!force && now - lastBroadcastRef.current < 45) return;
+      lastBroadcastRef.current = now;
+
+      void marbleChannelRef.current.send({
+        type: "broadcast",
+        event: "marble-input",
+        payload: {
+          playerId: identity.playerId,
+          ax: clampedX,
+          ay: clampedY,
+        },
+      });
+    },
+    [identity?.playerId]
+  );
+
+  const handleCalibrateNeutral = useCallback(() => {
+    neutralOrientationRef.current = { ...latestRawOrientationRef.current };
+    sendMarbleInput(0, 0, true);
+    setGyroStatus("Neutre calibré !");
+  }, [sendMarbleInput]);
+
+  useEffect(() => {
+    if (!isMarbleRushMode) return;
+    if (quizState.roundStarted) {
+      neutralOrientationRef.current = { ...latestRawOrientationRef.current };
+    }
+  }, [isMarbleRushMode, quizState.roundStarted, quizState.roundNumber]);
+
+  const handleEnableGyroscope = async () => {
+    if (typeof window === "undefined" || !("DeviceOrientationEvent" in window)) {
+      setGyroStatus("Gyroscope indisponible : utilise le joystick");
+      return;
+    }
+
+    try {
+      const devOri = window.DeviceOrientationEvent as DeviceOrientationWithPermission;
+      if (typeof devOri.requestPermission === "function") {
+        const res = await devOri.requestPermission();
+        if (res !== "granted") {
+          setGyroStatus("Permission refusée : utilise le joystick");
+          return;
+        }
+      }
+      neutralOrientationRef.current = { ...latestRawOrientationRef.current };
+      setGyroEnabled(true);
+      setGyroStatus("Gyroscope actif • Neutre calibré");
+    } catch {
+      setGyroStatus("Erreur gyroscope : utilise le joystick");
+    }
+  };
+
+  useEffect(() => {
+    if (!isMarbleRushMode || !gyroEnabled || typeof window === "undefined") {
+      return;
+    }
+
+    const onOrientation = (event: DeviceOrientationEvent) => {
+      const beta = typeof event.beta === "number" ? event.beta : 0;
+      const gamma = typeof event.gamma === "number" ? event.gamma : 0;
+      latestRawOrientationRef.current = { beta, gamma };
+
+      const deltaGamma = gamma - neutralOrientationRef.current.gamma;
+      const deltaBeta = beta - neutralOrientationRef.current.beta;
+
+      const deadzone = 3;
+      const maxTilt = 28;
+
+      const normX =
+        Math.abs(deltaGamma) < deadzone
+          ? 0
+          : (deltaGamma - Math.sign(deltaGamma) * deadzone) / (maxTilt - deadzone);
+      const normY =
+        Math.abs(deltaBeta) < deadzone
+          ? 0
+          : (deltaBeta - Math.sign(deltaBeta) * deadzone) / (maxTilt - deadzone);
+
+      sendMarbleInput(normX, normY);
+    };
+
+    window.addEventListener("deviceorientation", onOrientation);
+    return () => {
+      window.removeEventListener("deviceorientation", onOrientation);
+    };
+  }, [isMarbleRushMode, gyroEnabled, sendMarbleInput]);
+
+  const updateJoystickFromClient = (clientX: number, clientY: number) => {
+    const pad = joystickPadRef.current;
+    if (!pad) return;
+    const rect = pad.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxR = Math.max(20, rect.width / 2 - 16);
+
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    const clampedDist = Math.min(dist, maxR);
+    const angle = Math.atan2(dy, dx);
+
+    const normX = dist > 4 ? (Math.cos(angle) * clampedDist) / maxR : 0;
+    const normY = dist > 4 ? (Math.sin(angle) * clampedDist) / maxR : 0;
+    sendMarbleInput(normX, normY);
+  };
 
   const stateStunnedUntil = useMemo(() => {
     if (!identity?.playerId) return 0;
@@ -1707,25 +1914,28 @@ export default function PlayerControllerPage() {
     }
   };
 
+  const isMarbleFullScreenActive = Boolean(identity) && isMarbleRushMode;
   const isBlitzLandscapeActive = Boolean(identity) && isTargetBlitzMode;
+  const isFullScreenController =
+    isMarbleFullScreenActive || isBlitzLandscapeActive;
 
   return (
     <div
-      style={isBlitzLandscapeActive ? { touchAction: "none" } : undefined}
+      style={isFullScreenController ? { touchAction: "none" } : undefined}
       className={`min-h-[100dvh] bg-neutral-950 text-white flex flex-col justify-between select-none ${
-        isBlitzLandscapeActive
+        isFullScreenController
           ? "fixed inset-0 z-50 overflow-hidden p-2.5 sm:p-4"
           : "p-4 sm:p-5"
       }`}
     >
       <div
         className={`w-full mx-auto flex-1 flex flex-col ${
-          isBlitzLandscapeActive
+          isFullScreenController
             ? "max-w-none gap-2 min-h-0"
             : "max-w-md space-y-4"
         }`}
       >
-        {!isBlitzLandscapeActive && (
+        {!isFullScreenController && (
           <header className="flex items-center justify-between border-b border-white/10 pb-3.5 shrink-0">
             <div>
               <div className="text-[11px] uppercase tracking-widest text-neutral-400">
@@ -1791,6 +2001,110 @@ export default function PlayerControllerPage() {
               {isJoining ? "Connexion..." : "Entrer dans la salle"}
             </button>
           </form>
+        ) : isMarbleRushMode ? (
+          <main className="flex-1 min-h-0 flex flex-col justify-between gap-3">
+            {/* Barre joueur + statut */}
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <div
+                style={{
+                  backgroundColor: myColor.bgHex,
+                  borderColor: myColor.borderHex,
+                  color: myColor.textHex,
+                }}
+                className="border-2 rounded-2xl px-3 py-1.5 flex items-center gap-2 min-w-0"
+              >
+                <span className="text-lg">{identity.avatar ?? "🎮"}</span>
+                <span className="font-black text-sm truncate">
+                  {identity.nickname}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1 bg-white/5 border border-white/10 rounded-xl px-2.5 py-1.5">
+                  <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="font-mono font-bold text-xs">
+                    {myScore} pts
+                  </span>
+                </div>
+                <span className="px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 font-mono text-xs text-amber-300">
+                  {sessionCode || "----"}
+                </span>
+              </div>
+            </div>
+
+            {/* Activation gyroscope + calibrage neutre */}
+            <section className="bg-white/5 border border-white/10 rounded-3xl p-4 space-y-3 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Compass className="w-4 h-4" />
+                  <span>Marble Rush • Gyroscope</span>
+                </span>
+                <span className="text-[11px] font-mono text-neutral-400">
+                  X:{tiltVec.ax.toFixed(2)} Y:{tiltVec.ay.toFixed(2)}
+                </span>
+              </div>
+
+              <p className="text-xs text-neutral-300">{gyroStatus}</p>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleEnableGyroscope()}
+                  className={`py-3 px-3 rounded-2xl font-bold text-xs uppercase tracking-wider transition ${
+                    gyroEnabled
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
+                      : "bg-amber-400 hover:bg-amber-300 text-black"
+                  }`}
+                >
+                  {gyroEnabled ? "Gyroscope activé" : "Activer gyroscope"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCalibrateNeutral}
+                  className="py-3 px-3 rounded-2xl bg-white/10 hover:bg-white/20 active:scale-95 border border-white/15 font-bold text-xs uppercase tracking-wider text-white flex items-center justify-center gap-1.5 transition"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Calibrer neutre</span>
+                </button>
+              </div>
+            </section>
+
+            {/* Joystick tactile de secours */}
+            <section className="flex-1 min-h-0 bg-white/5 border border-white/10 rounded-3xl p-4 flex flex-col items-center justify-center gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+                Commande tactile (gyroscope ou stick)
+              </span>
+
+              <div
+                ref={joystickPadRef}
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  updateJoystickFromClient(e.clientX, e.clientY);
+                }}
+                onPointerMove={(e) => {
+                  if (e.buttons === 0 && e.pointerType === "mouse") return;
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    updateJoystickFromClient(e.clientX, e.clientY);
+                  }
+                }}
+                onPointerUp={() => sendMarbleInput(0, 0, true)}
+                onPointerCancel={() => sendMarbleInput(0, 0, true)}
+                className="relative w-44 h-44 rounded-full bg-black/50 border-2 border-white/15 flex items-center justify-center shadow-inner"
+              >
+                <div
+                  style={{
+                    transform: `translate(${tiltVec.ax * 52}px, ${
+                      tiltVec.ay * 52
+                    }px)`,
+                    backgroundColor: myColor.bgHex,
+                    borderColor: myColor.borderHex,
+                  }}
+                  className="w-14 h-14 rounded-full border-4 shadow-xl transition-transform duration-75"
+                />
+              </div>
+            </section>
+          </main>
         ) : isTargetBlitzMode ? (
           <main className="flex-1 min-h-0 flex flex-row items-stretch gap-3 sm:gap-5">
             {/* Moitié gauche : trackpad carré */}
@@ -2128,7 +2442,7 @@ export default function PlayerControllerPage() {
         )}
       </div>
 
-      {!isBlitzLandscapeActive && (
+      {!isFullScreenController && (
         <footer className="text-center text-[11px] text-neutral-500 pt-4 shrink-0">
           Manette Joueur • {sessionCode || "—"}
         </footer>
