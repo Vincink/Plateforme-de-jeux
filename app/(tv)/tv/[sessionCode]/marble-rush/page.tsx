@@ -262,47 +262,78 @@ export default function MarbleRushTvPage() {
   const courseRef = useRef<CourseLayout>(buildCourseForRound(1, false));
   const inputsRef = useRef<Record<string, GyroInput>>({});
   const roundStartTimeRef = useRef<number>(0);
+  const countdownTimerRef = useRef<number | null>(null);
   const roundPhaseRef = useRef(roundPhase);
   roundPhaseRef.current = roundPhase;
   const statusRef = useRef(status);
   statusRef.current = status;
-  const lastHandledRoundRef = useRef<number>(0);
+  const lastHandledTokenRef = useRef<string>("");
   const rosterRef = useRef<RosterPlayer[]>(roster);
   rosterRef.current = roster;
   const eliminatedIdsRef = useRef<string[]>(eliminatedIds);
   eliminatedIdsRef.current = eliminatedIds;
 
+  const clearCountdownTimer = () => {
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearCountdownTimer();
+  }, []);
+
   // Charger session + joueurs + écoute temps réel
   useEffect(() => {
     if (!supabase || !sessionCode) return;
     let active = true;
+    let playersChannel: ReturnType<typeof supabase.channel> | null = null;
 
-    const loadSession = async () => {
-      const { data: sessionRow, error } = await supabase
-        .from("game_sessions")
-        .select("*")
-        .eq("code", sessionCode)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+    const applySessionRow = async (sessionRow: {
+      id: string;
+      status?: string | null;
+      game_state?: unknown;
+    }) => {
+      if (!active) return;
+      setSessionId(sessionRow.id);
+      const nextStatus = sessionRow.status ?? "lobby";
+      setStatus(nextStatus);
+      statusRef.current = nextStatus;
 
-      if (error || !sessionRow) {
-        if (active) setErrorMsg("Session introuvable.");
+      if (nextStatus === "lobby") {
+        lastHandledTokenRef.current = "";
+        clearCountdownTimer();
+        setEliminatedIds([]);
+        eliminatedIdsRef.current = [];
+        setLastEliminatedName(null);
+        setChampion(null);
+        setRoundPhase("waiting");
+        router.replace(`/tv/${sessionCode}`);
         return;
       }
 
-      if (!active) return;
-      setSessionId(sessionRow.id);
-      setStatus(sessionRow.status ?? "lobby");
+      const gs =
+        typeof sessionRow.game_state === "string"
+          ? (() => {
+              try {
+                return JSON.parse(sessionRow.game_state) as Record<
+                  string,
+                  unknown
+                >;
+              } catch {
+                return {};
+              }
+            })()
+          : ((sessionRow.game_state ?? {}) as Record<string, unknown>);
 
-      const gs = (sessionRow.game_state ?? {}) as Record<string, unknown>;
-      const mode = String(gs.mode ?? gs.gameSlug ?? "");
-      if (mode && mode !== "marble-rush") {
-        if (mode === "target-blitz") {
+      const mode = String(gs.mode ?? gs.gameSlug ?? "").toLowerCase();
+      if (mode && mode !== "marble-rush" && mode !== "marble_rush") {
+        if (mode === "target-blitz" || mode === "target_blitz") {
           router.replace(`/tv/${sessionCode}/target`);
           return;
         }
-        if (mode === "juste-chiffre") {
+        if (mode === "juste-chiffre" || mode === "juste_chiffre") {
           router.replace(`/tv/${sessionCode}/juste-chiffre`);
           return;
         }
@@ -317,6 +348,8 @@ export default function MarbleRushTvPage() {
         .select("*")
         .eq("session_id", sessionRow.id)
         .order("id", { ascending: true });
+
+      if (!active) return;
 
       const botsRaw = Array.isArray(gs.bots)
         ? (gs.bots as Array<Record<string, unknown>>)
@@ -337,30 +370,106 @@ export default function MarbleRushTvPage() {
         ...botPlayers,
       ];
       setRoster(combined);
+      rosterRef.current = combined;
 
-      const incomingRound = Number(gs.roundNumber ?? 0);
-      const roundStarted = Boolean(gs.roundStarted);
+      const incomingRound = Math.max(1, Number(gs.roundNumber ?? 1) || 1);
+      const seriesNum = Math.max(1, Number(gs.seriesNumber ?? 1) || 1);
+      const roundStarted = gs.roundStarted !== false;
+      const runStamp = String(gs.roundStartedAt ?? gs.startedAt ?? "");
+      const launchToken = `s${seriesNum}-r${incomingRound}-${runStamp}-${
+        roundStarted ? "1" : "0"
+      }`;
+
       if (
+        nextStatus === "playing" &&
         roundStarted &&
-        incomingRound > 0 &&
-        incomingRound !== lastHandledRoundRef.current &&
-        sessionRow.status === "playing"
+        launchToken !== lastHandledTokenRef.current
       ) {
-        lastHandledRoundRef.current = incomingRound;
+        lastHandledTokenRef.current = launchToken;
         setRoundNumber(incomingRound);
         startRoundSequence(incomingRound, combined);
       }
     };
 
+    const loadSession = async () => {
+      const { data: sessionRow, error } = await supabase
+        .from("game_sessions")
+        .select("*")
+        .eq("code", sessionCode)
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (error || !sessionRow) {
+        if (active && !sessionId) setErrorMsg("Session introuvable.");
+        return;
+      }
+
+      setErrorMsg(null);
+      await applySessionRow(sessionRow);
+
+      if (!playersChannel && sessionRow.id) {
+        playersChannel = supabase
+          .channel(`mr-tv-players-${sessionRow.id}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "session_players",
+              filter: `session_id=eq.${sessionRow.id}`,
+            },
+            () => {
+              void loadSession();
+            }
+          )
+          .subscribe();
+      }
+    };
+
     void loadSession();
-    const interval = window.setInterval(() => void loadSession(), 1500);
+
+    const sessionChannel = supabase
+      .channel(`mr-tv-session-${sessionCode}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "game_sessions",
+          filter: `code=eq.${sessionCode}`,
+        },
+        (payload) => {
+          const nextRow = payload.new as {
+            id?: string;
+            status?: string | null;
+            game_state?: unknown;
+          } | null;
+          if (nextRow?.id) {
+            void applySessionRow({
+              id: nextRow.id,
+              status: nextRow.status,
+              game_state: nextRow.game_state,
+            });
+          } else {
+            void loadSession();
+          }
+        }
+      )
+      .subscribe();
+
+    const interval = window.setInterval(() => void loadSession(), 1200);
 
     return () => {
       active = false;
       window.clearInterval(interval);
+      void supabase.removeChannel(sessionChannel);
+      if (playersChannel) {
+        void supabase.removeChannel(playersChannel);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [supabase, sessionCode]);
+  }, [supabase, sessionCode, router]);
 
   // Canal Broadcast pour recevoir l'inclinaison gyroscope des téléphones
   useEffect(() => {
@@ -391,23 +500,30 @@ export default function MarbleRushTvPage() {
   }, [supabase, sessionCode]);
 
   const startRoundSequence = (round: number, currentRoster: RosterPlayer[]) => {
-    const activeList =
-      round === 1
-        ? currentRoster
-        : currentRoster.filter(
-            (p) => !eliminatedIdsRef.current.includes(String(p.id))
-          );
+    clearCountdownTimer();
 
-    if (round === 1) {
+    const shouldResetEliminations =
+      round === 1 || roundPhaseRef.current === "game_over";
+
+    const baseEliminated = shouldResetEliminations
+      ? []
+      : eliminatedIdsRef.current;
+
+    if (shouldResetEliminations) {
       setEliminatedIds([]);
       eliminatedIdsRef.current = [];
       setLastEliminatedName(null);
       setChampion(null);
     }
 
+    const activeList = currentRoster.filter(
+      (p) => !baseEliminated.includes(String(p.id))
+    );
+
     if (activeList.length <= 1) {
       setChampion(activeList[0] ?? null);
       setRoundPhase("game_over");
+      roundPhaseRef.current = "game_over";
       return;
     }
 
@@ -445,27 +561,30 @@ export default function MarbleRushTvPage() {
     setTimeLeft(ROUND_MAX_SECONDS);
     setCountdown(3);
     setRoundPhase("countdown");
+    roundPhaseRef.current = "countdown";
 
     let count = 3;
-    const timer = window.setInterval(() => {
+    countdownTimerRef.current = window.setInterval(() => {
       count -= 1;
       if (count > 0) {
         setCountdown(count);
       } else {
-        window.clearInterval(timer);
+        clearCountdownTimer();
         roundStartTimeRef.current = performance.now();
         setRoundPhase("racing");
+        roundPhaseRef.current = "racing";
       }
     }, 900);
   };
 
   const concludeRound = async (entities: MarbleEntity[]) => {
-    if (roundPhaseRef.current === "round_end" || roundPhaseRef.current === "game_over") {
+    if (
+      roundPhaseRef.current === "round_end" ||
+      roundPhaseRef.current === "game_over"
+    ) {
       return;
     }
 
-    // Classer : d'abord ceux qui ont franchi la ligne (par ordre d'arrivée),
-    // puis les autres par distance X la plus proche de l'arrivée.
     const ranked = [...entities].sort((a, b) => {
       if (a.finishedRank !== null && b.finishedRank !== null) {
         return a.finishedRank - b.finishedRank;
@@ -487,7 +606,6 @@ export default function MarbleRushTvPage() {
       (p) => !nextEliminated.includes(String(p.id))
     );
 
-    // Enregistrer les points dans Supabase (survivants +1 pt, champion +3 pts)
     if (supabase && sessionId) {
       const winnerPlayer =
         remainingPlayers.length === 1 ? remainingPlayers[0] : null;
@@ -528,8 +646,10 @@ export default function MarbleRushTvPage() {
     if (remainingPlayers.length <= 1) {
       setChampion(remainingPlayers[0] ?? null);
       setRoundPhase("game_over");
+      roundPhaseRef.current = "game_over";
     } else {
       setRoundPhase("round_end");
+      roundPhaseRef.current = "round_end";
     }
   };
 
@@ -547,7 +667,6 @@ export default function MarbleRushTvPage() {
       const course = courseRef.current;
       const marbles = marblesRef.current;
 
-      // Mise à jour des obstacles mobiles
       const elapsedSec = (now - roundStartTimeRef.current) / 1000;
       for (const mw of course.movingWalls) {
         const offset = Math.sin(elapsedSec * mw.speed + mw.phase) * mw.range;
@@ -583,7 +702,6 @@ export default function MarbleRushTvPage() {
           let ay = 0;
 
           if (m.isBot) {
-            // IA simple qui vise l'arrivée en évitant les trous proches
             ax = 0.72;
             const wave = Math.sin(now * 0.003 + m.y * 0.02);
             ay = wave * 0.35;
@@ -626,7 +744,6 @@ export default function MarbleRushTvPage() {
           m.x += m.vx * dt;
           m.y += m.vy * dt;
 
-          // Murs fixes et mobiles
           for (const w of course.walls) {
             resolveCircleRectCollision(m, w.x, w.y, w.w, w.h);
           }
@@ -634,7 +751,6 @@ export default function MarbleRushTvPage() {
             resolveCircleRectCollision(m, mw.x, mw.y, mw.w, mw.h);
           }
 
-          // Bumpers
           for (const b of course.bumpers) {
             const dx = m.x - b.x;
             const dy = m.y - b.y;
@@ -651,7 +767,6 @@ export default function MarbleRushTvPage() {
             }
           }
 
-          // Trous
           for (const hole of course.holes) {
             const dist = Math.hypot(m.x - hole.x, m.y - hole.y);
             if (dist < hole.r - 4) {
@@ -662,7 +777,6 @@ export default function MarbleRushTvPage() {
             }
           }
 
-          // Ligne d'arrivée
           if (m.x + m.radius >= course.finishX && m.respawnUntil === 0) {
             finishedThisFrame += 1;
             m.finishedRank = finishedThisFrame;
@@ -673,7 +787,6 @@ export default function MarbleRushTvPage() {
           }
         }
 
-        // Collisions bille contre bille
         for (let i = 0; i < marbles.length; i++) {
           for (let j = i + 1; j < marbles.length; j++) {
             const a = marbles[i];
@@ -715,18 +828,15 @@ export default function MarbleRushTvPage() {
           }
         }
 
-        // Dès que N-1 joueurs ont franchi la ligne (ou chrono écoulé), le dernier est éliminé
         const requiredQualifiers = Math.max(1, marbles.length - 1);
         if (finishedThisFrame >= requiredQualifiers || rem <= 0) {
           void concludeRound(marbles);
         }
       }
 
-      // Dessin du plateau
       if (ctx) {
         ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
-        // Fond plateau quadrillé
         ctx.fillStyle = "#0b0f19";
         ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
@@ -745,13 +855,16 @@ export default function MarbleRushTvPage() {
           ctx.stroke();
         }
 
-        // Zone départ
         ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
         ctx.fillRect(24, 24, 120, CANVAS_H - 48);
 
-        // Ligne d'arrivée damier
         ctx.fillStyle = "rgba(16, 185, 129, 0.18)";
-        ctx.fillRect(course.finishX, 24, CANVAS_W - 24 - course.finishX, CANVAS_H - 48);
+        ctx.fillRect(
+          course.finishX,
+          24,
+          CANVAS_W - 24 - course.finishX,
+          CANVAS_H - 48
+        );
         ctx.strokeStyle = "#10b981";
         ctx.lineWidth = 4;
         ctx.setLineDash([12, 10]);
@@ -761,7 +874,6 @@ export default function MarbleRushTvPage() {
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Trous
         for (const hole of course.holes) {
           const grad = ctx.createRadialGradient(
             hole.x,
@@ -780,7 +892,6 @@ export default function MarbleRushTvPage() {
           ctx.fill();
         }
 
-        // Murs fixes
         ctx.fillStyle = "#334155";
         ctx.strokeStyle = "#64748b";
         ctx.lineWidth = 2;
@@ -789,7 +900,6 @@ export default function MarbleRushTvPage() {
           ctx.strokeRect(w.x, w.y, w.w, w.h);
         }
 
-        // Murs mobiles
         ctx.fillStyle = "#f59e0b";
         ctx.strokeStyle = "#fde68a";
         for (const mw of course.movingWalls) {
@@ -797,7 +907,6 @@ export default function MarbleRushTvPage() {
           ctx.strokeRect(mw.x, mw.y, mw.w, mw.h);
         }
 
-        // Bumpers
         for (const b of course.bumpers) {
           b.pulse = Math.max(0, b.pulse - dt * 4);
           const radius = b.r + b.pulse * 6;
@@ -810,7 +919,6 @@ export default function MarbleRushTvPage() {
           ctx.stroke();
         }
 
-        // Billes des joueurs
         for (const m of marbles) {
           if (m.respawnUntil > now) continue;
 
@@ -823,7 +931,6 @@ export default function MarbleRushTvPage() {
           ctx.strokeStyle = m.borderHex;
           ctx.stroke();
 
-          // Reflet bille
           ctx.beginPath();
           ctx.arc(
             m.x - m.radius * 0.32,
@@ -835,7 +942,6 @@ export default function MarbleRushTvPage() {
           ctx.fillStyle = "rgba(255,255,255,0.45)";
           ctx.fill();
 
-          // Pseudo au-dessus
           ctx.font = "bold 13px sans-serif";
           ctx.textAlign = "center";
           ctx.fillStyle = "#ffffff";
@@ -856,7 +962,6 @@ export default function MarbleRushTvPage() {
 
   return (
     <div className="min-h-screen bg-neutral-950 text-white flex flex-col p-4 md:p-6 select-none overflow-hidden">
-      {/* Bandeau supérieur */}
       <header className="flex items-center justify-between gap-4 pb-4 border-b border-white/10">
         <div className="flex items-center gap-3">
           <div className="h-11 w-11 rounded-2xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center">
@@ -865,7 +970,11 @@ export default function MarbleRushTvPage() {
           <div>
             <h1 className="text-2xl font-black tracking-tight">MARBLE RUSH</h1>
             <p className="text-xs text-neutral-400">
-              Salle <span className="font-mono text-amber-400 font-bold">{sessionCode}</span> •{" "}
+              Salle{" "}
+              <span className="font-mono text-amber-400 font-bold">
+                {sessionCode}
+              </span>{" "}
+              •{" "}
               {isFinalRound
                 ? "FINALE À 2 !"
                 : roundNumber > 0
@@ -900,7 +1009,6 @@ export default function MarbleRushTvPage() {
         </div>
       )}
 
-      {/* Zone centrale Plateau */}
       <main className="flex-1 flex items-center justify-center relative my-3">
         <div className="relative w-full max-w-[1280px] aspect-[16/9] rounded-3xl overflow-hidden border-2 border-white/15 shadow-2xl bg-[#0b0f19]">
           <canvas
@@ -912,9 +1020,12 @@ export default function MarbleRushTvPage() {
 
           {roundPhase === "waiting" && (
             <div className="absolute inset-0 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center text-center p-6">
-              <h2 className="text-4xl font-black mb-2">Prêts pour Marble Rush ?</h2>
+              <h2 className="text-4xl font-black mb-2">
+                Prêts pour Marble Rush ?
+              </h2>
               <p className="text-neutral-300 max-w-md mb-6">
-                Inclinez votre téléphone pour guider votre bille jusqu&apos;à la ligne verte. À chaque manche, le dernier est éliminé !
+                Inclinez votre téléphone pour guider votre bille jusqu&apos;à la
+                ligne verte. À chaque manche, le dernier est éliminé !
               </p>
               <div className="flex flex-wrap justify-center gap-2 max-w-2xl">
                 {roster.map((p) => {
@@ -955,7 +1066,11 @@ export default function MarbleRushTvPage() {
                 {lastEliminatedName} est éliminé !
               </h2>
               <p className="text-neutral-300">
-                Appuyez sur <span className="text-amber-400 font-bold">Lancer la manche suivante (→)</span> sur la console animateur.
+                Appuyez sur{" "}
+                <span className="text-amber-400 font-bold">
+                  Lancer la manche suivante (→)
+                </span>{" "}
+                sur la console animateur.
               </p>
             </div>
           )}
@@ -970,7 +1085,8 @@ export default function MarbleRushTvPage() {
                 {champion?.nickname ?? "Champion"}
               </h2>
               <p className="text-neutral-400 text-sm">
-                Vous pouvez relancer une partie ou changer de jeu depuis le panneau admin.
+                Vous pouvez relancer une partie ou changer de jeu depuis le
+                panneau admin.
               </p>
             </div>
           )}
