@@ -61,6 +61,30 @@ function normalizeGameState(rawState: unknown): SalonGameState {
   return typeof rawState === "object" ? (rawState as SalonGameState) : {};
 }
 
+function isMarbleRushTarget(
+  state: SalonGameState | null | undefined,
+  meta: GameMeta | null | undefined
+): boolean {
+  const mode = String(state?.mode ?? "").toLowerCase();
+  const gameType = String(state?.gameType ?? "").toLowerCase();
+  const gameSlug = String(state?.gameSlug ?? "").toLowerCase();
+  const title = String(meta?.title ?? "").toLowerCase();
+  const slug = String(meta?.slug ?? "").toLowerCase();
+  return (
+    mode.includes("marble-rush") ||
+    mode.includes("marble_rush") ||
+    mode.includes("marblerush") ||
+    gameType.includes("marble-rush") ||
+    gameType.includes("marble_rush") ||
+    gameSlug.includes("marble-rush") ||
+    gameSlug.includes("marble_rush") ||
+    slug.includes("marble-rush") ||
+    slug.includes("marble_rush") ||
+    slug.includes("marblerush") ||
+    title.includes("marble rush")
+  );
+}
+
 function isTargetBlitzTarget(
   state: SalonGameState | null | undefined,
   meta: GameMeta | null | undefined
@@ -146,6 +170,7 @@ export default function TvSalonPage() {
 
   const gameTitle = useMemo(() => {
     if (gameMeta?.title) return gameMeta.title;
+    if (isMarbleRushTarget(parsedState, gameMeta)) return "Marble Rush";
     if (isTargetBlitzTarget(parsedState, gameMeta)) return "Target Blitz";
     if (isJusteChiffreTarget(parsedState, gameMeta)) return "Le Juste Chiffre";
     return "Grand Quiz tvOS";
@@ -373,7 +398,9 @@ export default function TvSalonPage() {
     if (!session || !activeCode) return;
     const status = String(session.status ?? "").toLowerCase();
     if (status === "playing" || status === "paused") {
-      const targetRoute = isTargetBlitzTarget(parsedState, gameMeta)
+      const targetRoute = isMarbleRushTarget(parsedState, gameMeta)
+        ? `/tv/${activeCode}/marble-rush`
+        : isTargetBlitzTarget(parsedState, gameMeta)
         ? `/tv/${activeCode}/target`
         : isJusteChiffreTarget(parsedState, gameMeta)
         ? `/tv/${activeCode}/juste-chiffre`
